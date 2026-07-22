@@ -206,6 +206,7 @@ Depending on the storage, `Defaults.Keys` will be represented in different forms
 final class iCloudSynchronizer {
 	init(remoteStorage: some DefaultsKeyValueStore) {
 		self.remoteStorage = remoteStorage
+		_ = localKeysMonitor
 		registerNotifications()
 		remoteStorage.synchronize()
 	}
@@ -242,6 +243,7 @@ final class iCloudSynchronizer {
 	A thread-safe synchronization status monitor for `keys`.
 	*/
 	@_DefaultsAtomic(value: []) private var remoteSyncingKeys: Set<Defaults.Keys>
+	private let keyRegistrationLock: Lock = .make()
 
 	// TODO: Replace it with async stream when Swift supports custom executors.
 	private lazy var localKeysMonitor: Defaults.CompositeDefaultsObservation = .init { [weak self] pair, _ in
@@ -265,12 +267,18 @@ final class iCloudSynchronizer {
 	Add new key and start to observe its changes.
 	*/
 	func add<Value: Defaults.Serializable>(_ key: Defaults.Key<Value>) {
-		let (isInserted, _) = self.keys.insert(key)
+		let isInserted = keyRegistrationLock.with {
+			let (isInserted, _) = self.keys.insert(key)
+			guard isInserted else {
+				return false
+			}
+
+			localKeysMonitor.add(key: key)
+			return true
+		}
 		guard isInserted else {
 			return
 		}
-
-		localKeysMonitor.add(key: key)
 
 		// If the local value is the default value, only sync from remote, since all devices should already have the default value.
 		if key._isDefaultValue {
@@ -288,9 +296,11 @@ final class iCloudSynchronizer {
 	Remove the keys and stop the observation.
 	*/
 	func remove<each Value>(_ keys: repeat Defaults.Key<each Value>) {
-		for key in repeat (each keys) {
-			self.keys.remove(key)
-			localKeysMonitor.remove(key: key)
+		keyRegistrationLock.with {
+			for key in repeat (each keys) {
+				self.keys.remove(key)
+				localKeysMonitor.remove(key: key)
+			}
 		}
 	}
 
@@ -298,10 +308,12 @@ final class iCloudSynchronizer {
 	Remove the keys and stop the observation.
 	*/
 	func remove(_ keys: [Defaults._AnyKey]) {
-		self.keys.subtract(keys)
+		keyRegistrationLock.with {
+			self.keys.subtract(keys)
 
-		for key in keys {
-			localKeysMonitor.remove(key: key)
+			for key in keys {
+				localKeysMonitor.remove(key: key)
+			}
 		}
 	}
 
@@ -309,9 +321,11 @@ final class iCloudSynchronizer {
 	Remove all sync keys.
 	*/
 	func removeAll() {
-		localKeysMonitor.invalidate()
-		_keys.modify { $0.removeAll() }
-		_remoteSyncingKeys.modify { $0.removeAll() }
+		keyRegistrationLock.with {
+			localKeysMonitor.invalidate()
+			_keys.modify { $0.removeAll() }
+			_remoteSyncingKeys.modify { $0.removeAll() }
+		}
 	}
 
 	/**

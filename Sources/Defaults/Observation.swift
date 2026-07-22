@@ -277,6 +277,7 @@ extension Defaults {
 		private var observations: Set<DefaultsObservation> = []
 		private let callback: DefaultsObservation.Callback
 		private var lifetimeAssociation: LifetimeAssociation?
+		private let lock: Lock = .make()
 
 		init(_ callback: @escaping DefaultsObservation.Callback) {
 			self.callback = callback
@@ -287,12 +288,22 @@ extension Defaults {
 		}
 
 		func start(options: ObservationOptions) {
+			let observations = lock.with { self.observations }
+
 			for observation in observations {
 				observation.start(options: options)
 			}
 		}
 
 		func invalidate() {
+			let (observations, lifetimeAssociation) = lock.with {
+				let observations = self.observations
+				self.observations.removeAll()
+				let lifetimeAssociation = self.lifetimeAssociation
+				self.lifetimeAssociation = nil
+				return (observations, lifetimeAssociation)
+			}
+
 			for observation in observations {
 				observation.invalidate()
 			}
@@ -301,7 +312,9 @@ extension Defaults {
 		}
 
 		func add(key: Defaults._AnyKey, options: ObservationOptions = []) {
-			let (isInserted, observation) = observations.insert(DefaultsObservation(key: key, callback))
+			let (isInserted, observation) = lock.with {
+				observations.insert(DefaultsObservation(key: key, callback))
+			}
 			guard isInserted else {
 				return
 			}
@@ -310,7 +323,9 @@ extension Defaults {
 		}
 
 		func remove(key: Defaults._AnyKey) {
-			guard let observation = observations.remove(DefaultsObservation(key: key, callback)) else {
+			guard let observation = lock.with({
+				observations.remove(DefaultsObservation(key: key, callback))
+			}) else {
 				return
 			}
 
@@ -320,14 +335,25 @@ extension Defaults {
 		@discardableResult
 		func tieToLifetime(of weaklyHeldObject: AnyObject) -> Self {
 			// swiftlint:disable:next trailing_closure
-			lifetimeAssociation = LifetimeAssociation(of: self, with: weaklyHeldObject, deinitHandler: { [weak self] in
+			let lifetimeAssociation = LifetimeAssociation(of: self, with: weaklyHeldObject, deinitHandler: { [weak self] in
 				self?.invalidate()
 			})
+			let previousAssociation = lock.with {
+				let previousAssociation = self.lifetimeAssociation
+				self.lifetimeAssociation = lifetimeAssociation
+				return previousAssociation
+			}
+			previousAssociation?.cancel()
 
 			return self
 		}
 
 		func removeLifetimeTie() {
+			let lifetimeAssociation = lock.with {
+				let lifetimeAssociation = self.lifetimeAssociation
+				self.lifetimeAssociation = nil
+				return lifetimeAssociation
+			}
 			lifetimeAssociation?.cancel()
 		}
 	}

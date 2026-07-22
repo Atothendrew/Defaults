@@ -269,4 +269,46 @@ final class DefaultsICloudTests {
 			#expect(mockStorage.data(forKey: name.name) == nil)
 		}.value
 	}
+
+	@Test
+	func testConcurrentICloudKeyRegistrationAndRemoval() {
+		let keys = (0..<32).map {
+			Defaults.Key<Int>("testConcurrentICloudKeyRegistrationAndRemoval_\($0)", default: 0, suite: suite)
+		}
+		let anyKeys = keys.map { $0 as Defaults._AnyKey }
+
+		DispatchQueue.concurrentPerform(iterations: 4096) { index in
+			let key = keys[index % keys.count]
+			if index.isMultiple(of: 2) {
+				Defaults.iCloud.add(key)
+			} else {
+				Defaults.iCloud.remove(key)
+			}
+		}
+
+		Defaults.iCloud.remove(anyKeys)
+		#expect(keys.allSatisfy { !Defaults.iCloud.keys.contains($0) })
+
+		DispatchQueue.concurrentPerform(iterations: keys.count) { index in
+			Defaults.iCloud.add(keys[index])
+		}
+		#expect(keys.allSatisfy { Defaults.iCloud.keys.contains($0) })
+
+		DispatchQueue.concurrentPerform(iterations: keys.count) { index in
+			Defaults.iCloud.remove(keys[index])
+		}
+		#expect(keys.allSatisfy { !Defaults.iCloud.keys.contains($0) })
+	}
+
+	@Test
+	func testConcurrentICloudKeyInitialization() {
+		let keyPrefix = "testConcurrentICloudKeyInitialization_"
+
+		DispatchQueue.concurrentPerform(iterations: 128) { index in
+			_ = Defaults.Key<Int>("\(keyPrefix)\(index)", default: 0, suite: suite, iCloud: true)
+		}
+
+		let registeredNames = Set(Defaults.iCloud.keys.map(\.name))
+		#expect((0..<128).allSatisfy { registeredNames.contains("\(keyPrefix)\($0)") })
+	}
 }
